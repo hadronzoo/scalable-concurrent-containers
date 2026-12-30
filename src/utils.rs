@@ -14,6 +14,7 @@ use saa::{Lock, Pager, TryLockError};
 use sdd::{AtomicRaw, Owned, PrivateCollector, RawPtr};
 
 use crate::Guard;
+use crate::exit_guard::ExitGuard;
 
 /// [`AsyncGuard`] is used when an asynchronous task needs to be suspended without holding epoch
 /// protection.
@@ -259,6 +260,11 @@ pub(crate) fn is_known_immutable<T: ?Sized>() -> bool {
         || id == TypeId::of::<&std::ffi::OsStr>()
         || id == TypeId::of::<&std::ffi::CStr>()
 }
+
+/// Instance that is dropped in place unless it is published.
+///
+/// Dropping [`Owned`] defers the destructor, and data borrowed by the instance may be gone by then.
+pub(crate) type Unpublished<T> = ExitGuard<Owned<T>, fn(Owned<T>)>;
 
 /// Gets an [`Owned`] from a [`RawPtr`].
 #[inline]

@@ -8,7 +8,8 @@ use super::internal_node::InternalNode;
 use super::internal_node::Locker as InternalNodeLocker;
 use super::leaf::{InsertResult, Iter, Leaf, RemoveResult, RevIter};
 use super::leaf_node::LeafNode;
-use crate::utils::{LockPager, deref_unchecked, get_owned, retire, undefined};
+use crate::exit_guard::ExitGuard;
+use crate::utils::{LockPager, Unpublished, deref_unchecked, get_owned, retire, undefined};
 use crate::{Comparable, Guard};
 
 /// [`Node`] is either [`Self::Internal`] or [`Self::Leaf`].
@@ -41,20 +42,23 @@ impl<K, V> Node<K, V> {
 
     /// Creates a new [`InternalNode`] in a frozen state.
     #[inline]
-    pub(super) fn new_internal_node_frozen() -> Owned<Self> {
+    pub(super) fn new_internal_node_frozen() -> Unpublished<Self> {
         #[cfg(all(test, not(feature = "loom")))]
         crate::tests::unit_tests::emulate_panic();
 
-        unsafe { Owned::new_with_unchecked(|| Self::Internal(InternalNode::new_frozen())) }
+        let node =
+            unsafe { Owned::new_with_unchecked(|| Self::Internal(InternalNode::new_frozen())) };
+        ExitGuard::new(node, |node| unsafe { node.drop_in_place() })
     }
 
     /// Creates a new [`LeafNode`] in a frozen state.
     #[inline]
-    pub(super) fn new_leaf_node_frozen() -> Owned<Self> {
+    pub(super) fn new_leaf_node_frozen() -> Unpublished<Self> {
         #[cfg(all(test, not(feature = "loom")))]
         crate::tests::unit_tests::emulate_panic();
 
-        unsafe { Owned::new_with_unchecked(|| Self::Leaf(LeafNode::new_frozen())) }
+        let node = unsafe { Owned::new_with_unchecked(|| Self::Leaf(LeafNode::new_frozen())) };
+        ExitGuard::new(node, |node| unsafe { node.drop_in_place() })
     }
 
     /// Returns the depth of the node.

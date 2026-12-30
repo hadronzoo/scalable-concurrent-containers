@@ -26,6 +26,14 @@ impl<T, F: FnOnce(T)> ExitGuard<T, F> {
         }
         forget(self);
     }
+
+    /// Returns the captured variables without invoking the drop callback.
+    #[inline]
+    pub(crate) fn into_inner(mut self) -> T {
+        let (captured, _) = unsafe { ManuallyDrop::take(&mut self.drop_callback) };
+        forget(self);
+        captured
+    }
 }
 
 impl<T, F: FnOnce(T)> Drop for ExitGuard<T, F> {

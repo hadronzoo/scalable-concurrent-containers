@@ -669,7 +669,7 @@ where
                         }
                         Ordering::Equal => {
                             debug_assert!(!is_full);
-                            boundary_node.replace((copy_key(k), v.load(Acquire, guard)));
+                            boundary_node.replace((k, v.load(Acquire, guard)));
                         }
                         Ordering::Greater => {
                             debug_assert!(!is_full);
@@ -699,14 +699,16 @@ where
                 if let Some((boundary_key, boundary_node_ptr)) = boundary_node {
                     debug_assert!(!boundary_node_ptr.is_null());
 
-                    let (child_pos, new_metadata) = self.children.insert_dry(&*boundary_key);
+                    let (child_pos, new_metadata) = self.children.insert_dry(boundary_key);
                     let high_key_node =
                         high_key_node.unwrap_or_else(Node::new_internal_node_frozen);
                     let Node::Internal(high_key_internal_node) = high_key_node.as_ref() else {
                         undefined();
                     };
 
-                    // New nodes now own the children.
+                    let boundary_key = copy_key(boundary_key);
+
+                    // New nodes now own the children: nothing below panics.
                     low_key_internal_node.children.unfreeze();
                     high_key_internal_node.children.unfreeze();
 
@@ -722,11 +724,11 @@ where
 
                     self.children.insert_unchecked_snapshot(
                         &boundary_key,
-                        &AtomicRaw::new(low_key_node.into_raw()),
+                        &AtomicRaw::new(low_key_node.into_inner().into_raw()),
                         child_pos,
                         new_metadata,
                     );
-                    target_ref.store(high_key_node.into_raw(), Release);
+                    target_ref.store(high_key_node.into_inner().into_raw(), Release);
                 } else {
                     // `low_key_internal_node` now owns the children.
                     low_key_internal_node.children.unfreeze();
@@ -737,7 +739,7 @@ where
                     low_key_internal_node
                         .unbounded_child
                         .store(target_unbounded_ptr, Relaxed);
-                    target_ref.store(low_key_node.into_raw(), Release);
+                    target_ref.store(low_key_node.into_inner().into_raw(), Release);
                 }
 
                 // Ownership of entries has been transferred to the new internal nodes.
@@ -784,7 +786,7 @@ where
                         }
                         Ordering::Equal => {
                             debug_assert!(!is_full);
-                            boundary_node.replace((copy_key(k), v.load(Acquire, guard)));
+                            boundary_node.replace((k, v.load(Acquire, guard)));
                         }
                         Ordering::Greater => {
                             debug_assert!(!is_full);
@@ -813,13 +815,15 @@ where
                 if let Some((boundary_key, boundary_leaf_node_ptr)) = boundary_node {
                     debug_assert!(!boundary_leaf_node_ptr.is_null());
 
-                    let (child_pos, new_metadata) = self.children.insert_dry(&*boundary_key);
+                    let (child_pos, new_metadata) = self.children.insert_dry(boundary_key);
                     let high_key_node = high_key_node.unwrap_or_else(Node::new_leaf_node_frozen);
                     let Node::Leaf(high_key_leaf_node) = high_key_node.as_ref() else {
                         undefined();
                     };
 
-                    // New nodes now own the children.
+                    let boundary_key = copy_key(boundary_key);
+
+                    // New nodes now own the children: nothing below panics.
                     low_key_leaf_node.children.unfreeze();
                     high_key_leaf_node.children.unfreeze();
 
@@ -836,11 +840,11 @@ where
 
                     self.children.insert_unchecked_snapshot(
                         &boundary_key,
-                        &AtomicRaw::new(low_key_node.into_raw()),
+                        &AtomicRaw::new(low_key_node.into_inner().into_raw()),
                         child_pos,
                         new_metadata,
                     );
-                    target_ref.store(high_key_node.into_raw(), Release);
+                    target_ref.store(high_key_node.into_inner().into_raw(), Release);
                 } else {
                     // `low_key_leaf_node` now owns the children.
                     low_key_leaf_node.children.unfreeze();
@@ -851,7 +855,7 @@ where
                     low_key_leaf_node
                         .unbounded_child
                         .store(target_unbounded_ptr, Relaxed);
-                    target_ref.store(low_key_node.into_raw(), Release);
+                    target_ref.store(low_key_node.into_inner().into_raw(), Release);
                 }
 
                 // Ownership of entries has been transferred to the new leaf nodes.

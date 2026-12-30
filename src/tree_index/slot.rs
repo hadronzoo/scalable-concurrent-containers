@@ -25,6 +25,9 @@ impl<V> ValSlot<V> {
                 inline: ManuallyDrop::new(val),
             }
         } else {
+            #[cfg(all(test, not(feature = "loom")))]
+            crate::tests::unit_tests::emulate_panic();
+
             Self {
                 shared: Box::into_raw(Box::new(val)),
             }

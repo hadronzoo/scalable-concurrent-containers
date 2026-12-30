@@ -3699,7 +3699,7 @@ mod treeindex {
     use std::collections::BTreeSet;
     use std::iter::empty;
     use std::ops::RangeInclusive;
-    use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
+    use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind, resume_unwind};
     use std::ptr;
     use std::rc::Rc;
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -3938,6 +3938,7 @@ mod treeindex {
     #[test]
     fn split_clones_keys() {
         static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+        static CLONES_UNTIL_PANIC: AtomicUsize = AtomicUsize::new(0);
 
         struct Key(u64, Mutex<Option<Box<u64>>>);
 
@@ -3950,6 +3951,9 @@ mod treeindex {
 
         impl Clone for Key {
             fn clone(&self) -> Self {
+                if CLONES_UNTIL_PANIC.fetch_sub(1, Relaxed) == 0 {
+                    resume_unwind(Box::new(()));
+                }
                 Self::new(self.0)
             }
         }
@@ -3990,10 +3994,13 @@ mod treeindex {
         // Large enough to split the nodes above the leaves.
         let num_keys = if cfg!(miri) { 1024 } else { 16384 };
         for k in (0..num_keys).rev() {
-            assert_eq!(
-                tree.insert_sync(Key::new(k), 0).is_ok(),
-                !(56..64).contains(&k)
-            );
+            // Every split fails at every possible position before it succeeds.
+            let inserted = (0..).find_map(|num_clones| {
+                CLONES_UNTIL_PANIC.store(num_clones, Relaxed);
+                let insert = || tree.insert_sync(Key::new(k), 0).is_ok();
+                catch_unwind(AssertUnwindSafe(insert)).ok()
+            });
+            assert_eq!(inserted, Some(!(56..64).contains(&k)));
         }
         assert!(tree.depth() > 1);
 
@@ -4005,12 +4012,9 @@ mod treeindex {
         assert!(tree.iter(&guard).map(|(k, _)| k.0).eq(0..num_keys));
         drop(guard);
 
-        // Every key is dropped exactly once.
+        // Every key is dropped exactly once, and none of them outlives the tree.
         drop(tree);
-        while INST_CNT.load(Relaxed) != 0 {
-            Guard::new().accelerate();
-            thread::yield_now();
-        }
+        assert_eq!(INST_CNT.load(Relaxed), 0);
     }
 
     #[test]

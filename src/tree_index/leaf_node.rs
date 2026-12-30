@@ -15,7 +15,7 @@ use super::node::Node;
 use super::slot::copy_key;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{
-    LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, retire, undefined,
+    LockPager, Unpublished, deref_unchecked, drop_in_place, fake_ref, get_owned, retire, undefined,
     unwrap_unchecked,
 };
 use crate::{Comparable, Guard};
@@ -72,10 +72,11 @@ impl<K, V> LeafNode<K, V> {
 
     /// Allocates an empty frozen leaf for a split.
     #[inline]
-    fn new_frozen_leaf() -> Owned<Leaf<K, V>> {
+    fn new_frozen_leaf() -> Unpublished<Leaf<K, V>> {
         #[cfg(all(test, not(feature = "loom")))]
         crate::tests::unit_tests::emulate_panic();
-        unsafe { Owned::new_with_unchecked(Leaf::new_frozen) }
+        let leaf = unsafe { Owned::new_with_unchecked(Leaf::new_frozen) };
+        ExitGuard::new(leaf, |leaf| unsafe { leaf.drop_in_place() })
     }
 
     /// Creates a new empty [`LeafNode`] in a frozen state.
@@ -626,9 +627,10 @@ where
                 let (child_pos, new_metadata) = self.children.insert_dry(&max_key);
                 debug_assert_ne!(new_metadata, 0);
 
-                let new_leaf_ptr = Self::new_frozen_leaf().into_raw();
-                let new_leaf = unwrap_unchecked(deref_unchecked(new_leaf_ptr));
+                let new_leaf = Self::new_frozen_leaf();
                 new_leaf.insert_unchecked(key, val, 0, 0);
+                let new_leaf_ptr = new_leaf.into_inner().into_raw();
+                let new_leaf = unwrap_unchecked(deref_unchecked(new_leaf_ptr));
                 new_leaf.unfreeze();
                 new_leaf.prev.store(from_ref(target).cast_mut(), Relaxed);
                 new_leaf.lock.lock_sync();
@@ -713,13 +715,13 @@ where
             // Take the max key-value stored in the low key leaf as the leaf key.
             self.children.insert_unchecked(
                 low_key_max,
-                AtomicRaw::new(low_key_leaf.into_raw()),
+                AtomicRaw::new(low_key_leaf.into_inner().into_raw()),
                 child_pos,
                 new_metadata,
             );
 
             debug_assert!(target_ref.load(Relaxed, guard) == target_ptr);
-            target_ref.store(high_key_leaf.into_raw(), Release);
+            target_ref.store(high_key_leaf.into_inner().into_raw(), Release);
             let released = low_key_leaf_lock.release_lock();
             debug_assert!(released);
             let released = high_key_leaf_lock.release_lock();
@@ -746,7 +748,7 @@ where
             );
 
             debug_assert!(target_ref.load(Relaxed, guard) == target_ptr);
-            target_ref.store(low_key_leaf.into_raw(), Release);
+            target_ref.store(low_key_leaf.into_inner().into_raw(), Release);
             let released = low_key_leaf_lock.release_lock();
             debug_assert!(released);
 
