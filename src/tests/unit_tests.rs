@@ -3700,10 +3700,11 @@ mod treeindex {
     use std::iter::empty;
     use std::ops::RangeInclusive;
     use std::panic::{AssertUnwindSafe, UnwindSafe, catch_unwind};
+    use std::ptr;
     use std::rc::Rc;
     use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
-    use std::sync::{Arc, Barrier};
+    use std::sync::{Arc, Barrier, Mutex};
     use std::thread;
 
     use futures::FutureExt;
@@ -3896,6 +3897,119 @@ mod treeindex {
                     Some(key + 1)
                 );
             }
+        }
+    }
+
+    /// Splits the leaf containing the key `60` while the returned entry is still referenced.
+    fn split_referenced_leaf<'t, V>(
+        tree: &'t TreeIndex<u64, V>,
+        guard: &'t Guard,
+        new: impl Fn(u64) -> V,
+    ) -> (&'t V, &'t V) {
+        for k in 56..64 {
+            assert!(tree.insert_sync(k, new(k)).is_ok());
+        }
+        let (old_key, old) = tree.peek_entry(&60, guard).unwrap();
+        for k in 0..56 {
+            assert!(tree.insert_sync(k, new(k)).is_ok());
+        }
+        let (new_key, new) = tree.peek_entry(&60, guard).unwrap();
+        assert!(!ptr::eq(old_key, new_key), "the leaf was not split");
+        (old, new)
+    }
+
+    #[test]
+    fn split_leaf_shares_values() {
+        let guard = Guard::new();
+
+        // An owned value can be taken only once.
+        let tree: TreeIndex<u64, Mutex<Option<Box<u64>>>> = TreeIndex::new();
+        let (old, new) = split_referenced_leaf(&tree, &guard, |k| Mutex::new(Some(Box::new(k))));
+        assert_eq!(old.lock().unwrap().take(), Some(Box::new(60)));
+        assert_eq!(new.lock().unwrap().take(), None);
+
+        // Types smaller than a pointer.
+        let tree: TreeIndex<u64, AtomicBool> = TreeIndex::new();
+        let (old, new) = split_referenced_leaf(&tree, &guard, |_| AtomicBool::new(false));
+        assert!(!old.swap(true, Relaxed));
+        assert!(new.load(Relaxed));
+    }
+
+    #[test]
+    fn split_clones_keys() {
+        static INST_CNT: AtomicUsize = AtomicUsize::new(0);
+
+        struct Key(u64, Mutex<Option<Box<u64>>>);
+
+        impl Key {
+            fn new(k: u64) -> Self {
+                INST_CNT.fetch_add(1, Relaxed);
+                Self(k, Mutex::new(Some(Box::new(k))))
+            }
+        }
+
+        impl Clone for Key {
+            fn clone(&self) -> Self {
+                Self::new(self.0)
+            }
+        }
+
+        impl Drop for Key {
+            fn drop(&mut self) {
+                INST_CNT.fetch_sub(1, Relaxed);
+            }
+        }
+
+        impl PartialEq for Key {
+            fn eq(&self, other: &Self) -> bool {
+                self.0 == other.0
+            }
+        }
+
+        impl Eq for Key {}
+
+        impl PartialOrd for Key {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        impl Ord for Key {
+            fn cmp(&self, other: &Self) -> Ordering {
+                self.0.cmp(&other.0)
+            }
+        }
+
+        let tree: TreeIndex<Key, usize> = TreeIndex::new();
+        for k in 56..64 {
+            assert!(tree.insert_sync(Key::new(k), 0).is_ok());
+        }
+        let guard = Guard::new();
+        let (old, _) = tree.peek_entry(&Key::new(60), &guard).unwrap();
+
+        // Large enough to split the nodes above the leaves.
+        let num_keys = if cfg!(miri) { 1024 } else { 16384 };
+        for k in (0..num_keys).rev() {
+            assert_eq!(
+                tree.insert_sync(Key::new(k), 0).is_ok(),
+                !(56..64).contains(&k)
+            );
+        }
+        assert!(tree.depth() > 1);
+
+        // The two keys own different buffers.
+        let (new, _) = tree.peek_entry(&Key::new(60), &guard).unwrap();
+        assert!(!ptr::eq(old, new), "the leaf was not split");
+        assert_eq!(old.1.lock().unwrap().take(), Some(Box::new(60)));
+        assert_eq!(new.1.lock().unwrap().take(), Some(Box::new(60)));
+        assert!(tree.iter(&guard).map(|(k, _)| k.0).eq(0..num_keys));
+        drop(guard);
+
+        // Every key is dropped exactly once.
+        drop(tree);
+        while INST_CNT.load(Relaxed) != 0 {
+            Guard::new().accelerate();
+            thread::yield_now();
         }
     }
 

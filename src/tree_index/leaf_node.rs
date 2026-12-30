@@ -12,6 +12,7 @@ use super::leaf::{
     Array, ArrayIter, DIMENSION, InsertResult, Iter, RemoveResult, RevIter, range_contains,
 };
 use super::node::Node;
+use super::slot::copy_key;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{
     LockPager, deref_unchecked, drop_in_place, fake_ref, get_owned, retire, undefined,
@@ -607,13 +608,13 @@ where
             },
             #[inline]
             |k, v, boundary, i| {
-                // `v` is moved, not cloned; those new leaves do not own it until unfrozen.
+                // `k` may be cloned, `v` is moved; those new leaves do not own `v` until unfrozen.
                 if i < boundary {
                     let low_key_leaf = low_key_leaf.get_or_insert_with(Self::new_frozen_leaf);
-                    boundary_pos = low_key_leaf.insert_unchecked_snapshot(k, v, i, 0);
+                    boundary_pos = low_key_leaf.insert_unchecked_snapshot(&*copy_key(k), v, i, 0);
                 } else {
                     let high_key_leaf = high_key_leaf.get_or_insert_with(Self::new_frozen_leaf);
-                    high_key_leaf.insert_unchecked_snapshot(k, v, i - boundary, 0);
+                    high_key_leaf.insert_unchecked_snapshot(&*copy_key(k), v, i - boundary, 0);
                 }
             },
         ) {

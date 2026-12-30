@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicPtr, AtomicUsize};
 use loom::sync::atomic::{AtomicPtr, AtomicUsize};
 use saa::Lock;
 
+use super::slot::{Slot, ValSlot};
 use crate::data_block::DataBlock;
 use crate::exit_guard::ExitGuard;
-use crate::utils::{cold_path, likely};
+use crate::utils::{cold_path, is_known_immutable, likely};
 use crate::{Comparable, Guard};
 
 /// [`Leaf`] is an ordered array of key-value pairs.
@@ -24,7 +25,7 @@ use crate::{Comparable, Guard};
 /// dropped.
 pub struct Leaf<K, V> {
     /// [`Array`] containing the key-value pairs.
-    array: Array<K, V>,
+    array: Array<K, ValSlot<V>>,
     /// Pointer to the previous [`Leaf`].
     pub(super) prev: AtomicPtr<Leaf<K, V>>,
     /// Pointer to the next [`Leaf`].
@@ -34,7 +35,7 @@ pub struct Leaf<K, V> {
 }
 
 /// A fixed-size ordered array of key-value pairs.
-pub struct Array<K, V> {
+pub struct Array<K, S: Slot> {
     /// Metadata for entry and array states.
     ///
     /// The state of each entry is as follows.
@@ -45,7 +46,7 @@ pub struct Array<K, V> {
     /// * `unreachable -> rank -> unreachable`.
     metadata: AtomicUsize,
     /// [`DataBlock`] containing the key-value pairs.
-    data_block: DataBlock<K, V, { DIMENSION.len as usize }>,
+    data_block: DataBlock<K, S, { DIMENSION.len as usize }>,
     /// Bitmap representing the occupancy state of each entry in the data block.
     bitmap: AtomicU32,
 }
@@ -290,7 +291,7 @@ impl<K, V> Leaf<K, V> {
 }
 
 impl<K, V> Deref for Leaf<K, V> {
-    type Target = Array<K, V>;
+    type Target = Array<K, ValSlot<V>>;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
@@ -298,11 +299,11 @@ impl<K, V> Deref for Leaf<K, V> {
     }
 }
 
-impl<K, V> Array<K, V> {
+impl<K, S: Slot> Array<K, S> {
     /// Creates a new [`Array`].
     #[cfg(not(feature = "loom"))]
     #[inline]
-    pub(super) const fn new() -> Array<K, V> {
+    pub(super) const fn new() -> Array<K, S> {
         Array {
             metadata: AtomicUsize::new(0),
             data_block: DataBlock::new(),
@@ -312,7 +313,7 @@ impl<K, V> Array<K, V> {
 
     #[cfg(feature = "loom")]
     #[inline]
-    pub(super) fn new() -> Array<K, V> {
+    pub(super) fn new() -> Array<K, S> {
         Array {
             metadata: AtomicUsize::new(0),
             data_block: DataBlock::new(),
@@ -323,7 +324,7 @@ impl<K, V> Array<K, V> {
     /// Creates a new [`Array`] in a frozen state.
     #[cfg(not(feature = "loom"))]
     #[inline]
-    pub(super) const fn new_frozen() -> Array<K, V> {
+    pub(super) const fn new_frozen() -> Array<K, S> {
         Array {
             metadata: AtomicUsize::new(Dimension::FROZEN),
             data_block: DataBlock::new(),
@@ -333,7 +334,7 @@ impl<K, V> Array<K, V> {
 
     #[cfg(feature = "loom")]
     #[inline]
-    pub(super) fn new_frozen() -> Array<K, V> {
+    pub(super) fn new_frozen() -> Array<K, S> {
         Array {
             metadata: AtomicUsize::new(Dimension::FROZEN),
             data_block: DataBlock::new(),
@@ -376,8 +377,23 @@ impl<K, V> Array<K, V> {
 
     /// Returns a reference to the value at the given position.
     #[inline]
-    pub(super) const fn val(&self, pos: u8) -> &V {
+    pub(super) fn val(&self, pos: u8) -> &S::Val {
+        self.slot(pos).get()
+    }
+
+    /// Returns a reference to the [`Slot`] at the given position.
+    #[inline]
+    const fn slot(&self, pos: u8) -> &S {
         unsafe { &*self.data_block.val_ptr(pos as usize) }
+    }
+
+    /// Copies a key-value pair to a vacant position without transferring ownership.
+    #[inline]
+    fn write_snapshot(&self, pos: u8, key: &K, val: &S::Val) {
+        unsafe {
+            S::write_snapshot(val, self.data_block.val_ptr(pos as usize).cast_mut());
+            ptr::copy_nonoverlapping(key, self.data_block.key_ptr(pos as usize).cast_mut(), 1);
+        }
     }
 
     /// Calculates the next bitmap and metadata state assuming the key was inserted.
@@ -428,13 +444,20 @@ impl<K, V> Array<K, V> {
     ///
     /// `rank` is calculated as `bitmap_pos + 1` if no metadata was supplied.
     #[inline]
-    pub(super) fn insert_unchecked(&self, key: K, val: V, bitmap_pos: u8, metadata: usize) -> u8 {
+    pub(super) fn insert_unchecked(
+        &self,
+        key: K,
+        val: S::Val,
+        bitmap_pos: u8,
+        metadata: usize,
+    ) -> u8 {
         debug_assert!(bitmap_pos < DIMENSION.len);
 
         let pos = DIMENSION.slot_pos(bitmap_pos);
         debug_assert!(pos < DIMENSION.len);
 
-        self.data_block.write(pos as usize, key, val);
+        let key_val = ManuallyDrop::new((key, val));
+        self.write_snapshot(pos, &key_val.0, &key_val.1);
         self.finish_insert_unchecked(bitmap_pos, metadata)
     }
 
@@ -446,13 +469,13 @@ impl<K, V> Array<K, V> {
     pub(super) fn insert_unchecked_snapshot(
         &self,
         key: &K,
-        val: &V,
+        slot: &S,
         bitmap_pos: u8,
         metadata: usize,
     ) -> u8 {
         debug_assert!(bitmap_pos < DIMENSION.len);
         let pos = DIMENSION.slot_pos(bitmap_pos);
-        self.data_block.write_snapshot(pos as usize, key, val);
+        self.data_block.write_snapshot(pos as usize, key, slot);
         self.finish_insert_unchecked(bitmap_pos, metadata)
     }
 
@@ -559,7 +582,7 @@ impl<K, V> Array<K, V> {
     #[inline]
     pub(super) fn distribute<
         P: FnOnce(u8, usize, bool) -> bool,
-        F: FnMut(&K, &V, u8, u8),
+        F: FnMut(&K, &S, u8, u8),
         const RELAXED: bool,
     >(
         &self,
@@ -576,7 +599,7 @@ impl<K, V> Array<K, V> {
 
         for (i, pos) in ArrayIter::with_metadata(metadata).enumerate() {
             #[allow(clippy::cast_possible_truncation)]
-            dist(self.key(pos), self.val(pos), boundary, i as u8);
+            dist(self.key(pos), self.slot(pos), boundary, i as u8);
         }
         true
     }
@@ -655,33 +678,38 @@ impl<K, V> Array<K, V> {
             (DIMENSION.len, len as usize, false)
         }
     }
-
-    /// Builds a rank to position map from metadata.
-    #[inline]
-    const fn build_index(mut mutable_metadata: usize) -> [u8; DIMENSION.len as usize + 1] {
-        let mut index = [u8::MAX; DIMENSION.len as usize + 1];
-        *at_mut(&mut index, 0) = 0;
-        let mut pos = 0;
-        mutable_metadata &= !Dimension::state_mask();
-        while mutable_metadata != 0 {
-            let rank = DIMENSION.rank_first(mutable_metadata);
-            if rank != 0 {
-                *at_mut(&mut index, rank as usize) = pos;
-            }
-            pos += 1;
-            mutable_metadata >>= DIMENSION.bits;
-        }
-        index
-    }
 }
 
-impl<K, V> Array<K, V>
+/// Builds a rank to position map from metadata.
+#[inline]
+const fn build_index(mut mutable_metadata: usize) -> [u8; DIMENSION.len as usize + 1] {
+    let mut index = [u8::MAX; DIMENSION.len as usize + 1];
+    *at_mut(&mut index, 0) = 0;
+    let mut pos = 0;
+    mutable_metadata &= !Dimension::state_mask();
+    while mutable_metadata != 0 {
+        let rank = DIMENSION.rank_first(mutable_metadata);
+        if rank != 0 {
+            *at_mut(&mut index, rank as usize) = pos;
+        }
+        pos += 1;
+        mutable_metadata >>= DIMENSION.bits;
+    }
+    index
+}
+
+impl<K, S> Array<K, S>
 where
     K: Ord,
+    S: Slot,
 {
     /// Inserts a key-value pair.
     #[inline]
-    pub(super) fn insert<const UPSERT: bool>(&self, key: K, val: V) -> InsertResult<K, V> {
+    pub(super) fn insert<const UPSERT: bool>(
+        &self,
+        key: K,
+        val: S::Val,
+    ) -> InsertResult<K, S::Val> {
         // (Miri) Moving the originals after publishing their snapshots can invalidate owning
         // pointers, e.g., `Box`: extract them only if insertion fails.
         let mut key_val = ExitGuard::new(ManuallyDrop::new((key, val)), |mut key_val| unsafe {
@@ -695,6 +723,15 @@ where
             }
         });
 
+        let mut written_pos = ExitGuard::new(DIMENSION.len, |pos| {
+            // Insertion failed, free the slot before it becomes vacant.
+            if pos != DIMENSION.len {
+                unsafe {
+                    (*self.data_block.val_ptr(pos as usize).cast_mut()).dealloc();
+                }
+            }
+        });
+
         if UPSERT {
             if !self.reserve_slot(&mut bitmap_pos) {
                 bitmap_pos.forget();
@@ -704,11 +741,9 @@ where
             }
 
             // The reserved slot is unpublished; key_val owns it until insertion succeeds.
-            self.data_block.write_snapshot(
-                DIMENSION.slot_pos(*bitmap_pos) as usize,
-                &key_val.0,
-                &key_val.1,
-            );
+            let pos = DIMENSION.slot_pos(*bitmap_pos);
+            self.write_snapshot(pos, &key_val.0, &key_val.1);
+            *written_pos = pos;
         }
 
         let mut metadata = self.metadata.load(Acquire);
@@ -755,11 +790,9 @@ where
                 }
 
                 // (Miri) Avoid retagging; comparisons through `key_val` remain valid on retries.
-                self.data_block.write_snapshot(
-                    DIMENSION.slot_pos(*bitmap_pos) as usize,
-                    &key_val.0,
-                    &key_val.1,
-                );
+                let pos = DIMENSION.slot_pos(*bitmap_pos);
+                self.write_snapshot(pos, &key_val.0, &key_val.1);
+                *written_pos = pos;
             }
 
             new_metadata |=
@@ -774,6 +807,7 @@ where
 
             // The key-value pair was moved to the array: (Miri) do not retag the originals.
             key_val.forget();
+            written_pos.forget();
             bitmap_pos.forget();
             return InsertResult::Success;
         }
@@ -799,7 +833,11 @@ where
     ///
     /// Returns the supplied key-value pair if a duplicate key is found.
     #[inline]
-    pub(super) fn insert_frozen<const UPSERT: bool>(&self, key: K, val: V) -> Option<(K, V)> {
+    pub(super) fn insert_frozen<const UPSERT: bool>(
+        &self,
+        key: K,
+        val: S::Val,
+    ) -> Option<(K, S::Val)> {
         let metadata = self.metadata.load(Relaxed);
         debug_assert!(Dimension::is_frozen(metadata));
         debug_assert!(!Dimension::is_retired(metadata));
@@ -842,7 +880,8 @@ where
 
         let pos = DIMENSION.slot_pos(bitmap_pos);
         new_metadata |= (max_min_rank as usize + 1) << (pos * DIMENSION.bits);
-        self.data_block.write(pos as usize, key, val);
+        let key_val = ManuallyDrop::new((key, val));
+        self.write_snapshot(pos, &key_val.0, &key_val.1);
         self.bitmap
             .store(self.bitmap.load(Relaxed) | (1 << bitmap_pos), Relaxed);
         self.metadata.store(new_metadata, Relaxed);
@@ -852,7 +891,7 @@ where
 
     /// Removes the key if the condition is met.
     #[inline]
-    pub(super) fn remove_if<Q, F: FnMut(&V) -> bool>(
+    pub(super) fn remove_if<Q, F: FnMut(&S::Val) -> bool>(
         &self,
         key: &Q,
         condition: &mut F,
@@ -897,7 +936,7 @@ where
 
     /// Returns an entry containing the specified key.
     #[inline]
-    pub(super) fn search_entry<Q>(&self, key: &Q) -> Option<(&K, &V)>
+    pub(super) fn search_entry<Q>(&self, key: &Q) -> Option<(&K, &S::Val)>
     where
         Q: Comparable<K> + ?Sized,
     {
@@ -907,7 +946,7 @@ where
 
     /// Returns the value associated with the specified key.
     #[inline]
-    pub(super) fn search_val<Q>(&self, key: &Q) -> Option<&V>
+    pub(super) fn search_val<Q>(&self, key: &Q) -> Option<&S::Val>
     where
         Q: Comparable<K> + ?Sized,
     {
@@ -921,7 +960,7 @@ where
     /// correctness of the result.
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    pub(super) fn min_greater_equal<Q>(&self, key: &Q) -> (Option<&V>, usize)
+    pub(super) fn min_greater_equal<Q>(&self, key: &Q) -> (Option<&S::Val>, usize)
     where
         Q: Comparable<K> + ?Sized,
     {
@@ -983,10 +1022,10 @@ where
     }
 }
 
-impl<K, V> Drop for Array<K, V> {
+impl<K, S: Slot> Drop for Array<K, S> {
     #[inline]
     fn drop(&mut self) {
-        if needs_drop::<(K, V)>() {
+        if needs_drop::<K>() || S::needs_drop() {
             let metadata = self.metadata.load(Acquire);
             let is_frozen = Dimension::is_frozen(metadata);
             let mut bitmap = self.bitmap.load(Relaxed);
@@ -995,10 +1034,17 @@ impl<K, V> Drop for Array<K, V> {
                 if (bitmap & 1) == 1 {
                     let pos = DIMENSION.slot_pos(bitmap_pos);
                     let rank = DIMENSION.rank_at(metadata, pos);
-                    if !is_frozen || rank == 0 {
-                        // `self` being frozen means that reachable values have been copied to another
-                        // array, and they should not be dropped here.
-                        self.data_block.drop_in_place(pos as usize);
+                    // `self` being frozen means that reachable entries have been copied to another
+                    // array; the other array owns the values, but has its own clones of the keys
+                    // unless `K` is known to be immutable.
+                    let owns_val = !is_frozen || rank == 0;
+                    unsafe {
+                        if owns_val || !is_known_immutable::<K>() {
+                            ptr::drop_in_place(self.data_block.key_ptr(pos as usize).cast_mut());
+                        }
+                        if owns_val {
+                            (*self.data_block.val_ptr(pos as usize).cast_mut()).drop_in_place();
+                        }
                     }
                 }
                 bitmap_pos += 1;
@@ -1100,7 +1146,7 @@ pub const DIMENSION: Dimension = match usize::BITS / 8 {
 impl ArrayIter {
     /// Creates a new [`ArrayIter`].
     #[inline]
-    pub(super) fn new<K, V>(array: &Array<K, V>) -> ArrayIter {
+    pub(super) fn new<K, S: Slot>(array: &Array<K, S>) -> ArrayIter {
         let metadata = array.metadata.load(Acquire);
         Self::with_metadata(metadata)
     }
@@ -1138,7 +1184,7 @@ impl ArrayIter {
     /// Creates a new [`ArrayIter`] with the supplied metadata.
     #[inline]
     const fn with_metadata(metadata: usize) -> ArrayIter {
-        let pos = Array::<(), ()>::build_index(metadata);
+        let pos = build_index(metadata);
         ArrayIter { metadata, pos }
     }
 }
@@ -1197,7 +1243,7 @@ impl<'l, K, V> Iter<'l, K, V> {
 
     /// Returns a reference to the entry that the iterator is currently pointing to.
     #[inline]
-    pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
+    pub(super) fn get(&self) -> Option<(&'l K, &'l V)> {
         let rank = *at(&self.array_iter.pos, 0);
         if likely(rank != 0) {
             let pos = *at(&self.array_iter.pos, rank as usize);
@@ -1280,7 +1326,7 @@ impl<'l, K, V> Iterator for Iter<'l, K, V> {
 impl ArrayRevIter {
     /// Creates a new [`ArrayRevIter`].
     #[inline]
-    pub(super) fn new<K, V>(array: &Array<K, V>) -> ArrayRevIter {
+    pub(super) fn new<K, S: Slot>(array: &Array<K, S>) -> ArrayRevIter {
         let metadata = array.metadata.load(Acquire);
         Self::with_metadata(metadata)
     }
@@ -1318,7 +1364,7 @@ impl ArrayRevIter {
     /// Creates a new [`ArrayRevIter`] with the supplied metadata.
     #[inline]
     const fn with_metadata(metadata: usize) -> ArrayRevIter {
-        let pos = Array::<(), ()>::build_index(metadata);
+        let pos = build_index(metadata);
         ArrayRevIter { metadata, pos }
     }
 }
@@ -1382,7 +1428,7 @@ impl<'l, K, V> RevIter<'l, K, V> {
 
     /// Returns a reference to the entry that the iterator is currently pointing to.
     #[inline]
-    pub(super) const fn get(&self) -> Option<(&'l K, &'l V)> {
+    pub(super) fn get(&self) -> Option<(&'l K, &'l V)> {
         let rank = *at(&self.array_rev_iter.pos, 0);
         if likely(rank != 0) {
             let pos = *at(&self.array_rev_iter.pos, rank as usize);
@@ -1481,7 +1527,7 @@ mod tests {
 
     #[test]
     fn array() {
-        let array: Array<String, String> = Array::new();
+        let array: Array<String, ValSlot<String>> = Array::new();
         assert!(matches!(
             array.insert::<false>("MY GOODNESS!".to_owned(), "OH MY GOD!!".to_owned()),
             InsertResult::Success
@@ -1563,7 +1609,7 @@ mod tests {
 
     #[test]
     fn insert_frozen() {
-        let array = Array::new_frozen();
+        let array: Array<usize, ValSlot<usize>> = Array::new_frozen();
         for key in [3, 1, 2] {
             assert!(array.insert_frozen::<false>(key, key).is_none());
             assert!(Dimension::is_frozen(array.metadata()));
@@ -1669,7 +1715,7 @@ mod tests {
                 ));
             }
             assert_eq!(
-                Array::<usize, usize>::optimal_boundary(
+                Array::<usize, ValSlot<usize>>::optimal_boundary(
                     leaf.metadata.load(Relaxed),
                     leaf.bitmap.load(Relaxed),
                 ),
@@ -1728,7 +1774,7 @@ mod tests {
                             leaf.insert::<true>(k, k);
                         }
                     }
-                    let optimal_boundary = Array::<usize, usize>::optimal_boundary(
+                    let optimal_boundary = Array::<usize, ValSlot<usize>>::optimal_boundary(
                         leaf.metadata.load(Relaxed),
                         leaf.bitmap.load(Relaxed),
                     );
@@ -1760,9 +1806,9 @@ mod tests {
             |_, _, _| true,
             |k, v, _, i| {
                 if *k < 20 {
-                    leaf1.insert_unchecked(*k, *v, i, 0);
+                    leaf1.insert_unchecked(*k, *v.get(), i, 0);
                 } else {
-                    leaf2.insert_unchecked(*k, *v, i - 4, 0);
+                    leaf2.insert_unchecked(*k, *v.get(), i - 4, 0);
                 }
             },
         );
@@ -1791,7 +1837,7 @@ mod tests {
         #[cfg_attr(miri, ignore)]
         #[test]
         fn general(insert in 0_usize..=DIMENSION.len as usize, remove in 0_usize..=DIMENSION.len as usize) {
-            let array: Array<usize, usize> = Array::new();
+            let array: Array<usize, ValSlot<usize>> = Array::new();
             assert!(array.is_empty());
             for i in 0..insert {
                 assert!(matches!(array.insert::<false>(i, i), InsertResult::Success));
@@ -1829,7 +1875,7 @@ mod tests {
         #[cfg_attr(miri, ignore)]
         #[test]
         fn range(start in 0_usize..DIMENSION.len as usize, end in 0_usize..DIMENSION.len as usize) {
-            let array: Array<usize, usize> = Array::new();
+            let array: Array<usize, ValSlot<usize>> = Array::new();
             for i in 1..DIMENSION.len as usize - 1 {
                 prop_assert!(matches!(array.insert::<false>(i, i), InsertResult::Success));
             }

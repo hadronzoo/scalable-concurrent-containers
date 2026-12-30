@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::mem::{ManuallyDrop, forget};
+use std::mem::forget;
 use std::ops::RangeBounds;
 use std::ptr;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -13,6 +13,7 @@ use super::leaf::{
 use super::leaf_node::Locker as LeafNodeLocker;
 use super::leaf_node::RemoveRangeState;
 use super::node::Node;
+use super::slot::copy_key;
 use crate::exit_guard::ExitGuard;
 use crate::utils::{
     LockPager, deref_unchecked, drop_in_place, fake_ref, retire, undefined, unwrap_unchecked,
@@ -660,7 +661,7 @@ where
                                 undefined();
                             };
                             low_key_internal_node.children.insert_unchecked_snapshot(
-                                k,
+                                &*copy_key(k),
                                 &AtomicRaw::new(v.load(Acquire, guard)),
                                 i,
                                 0,
@@ -668,9 +669,7 @@ where
                         }
                         Ordering::Equal => {
                             debug_assert!(!is_full);
-                            let boundary_key =
-                                unsafe { std::ptr::from_ref(k).cast::<ManuallyDrop<K>>().read() };
-                            boundary_node.replace((boundary_key, v.load(Acquire, guard)));
+                            boundary_node.replace((copy_key(k), v.load(Acquire, guard)));
                         }
                         Ordering::Greater => {
                             debug_assert!(!is_full);
@@ -681,7 +680,7 @@ where
                                 undefined();
                             };
                             high_key_internal_node.children.insert_unchecked_snapshot(
-                                k,
+                                &*copy_key(k),
                                 &AtomicRaw::new(v.load(Acquire, guard)),
                                 i - boundary - 1,
                                 0,
@@ -777,7 +776,7 @@ where
                                 undefined();
                             };
                             low_key_leaf_node.children.insert_unchecked_snapshot(
-                                k,
+                                &*copy_key(k),
                                 &AtomicRaw::new(v.load(Acquire, guard)),
                                 i,
                                 0,
@@ -785,9 +784,7 @@ where
                         }
                         Ordering::Equal => {
                             debug_assert!(!is_full);
-                            let boundary_key =
-                                unsafe { std::ptr::from_ref(k).cast::<ManuallyDrop<K>>().read() };
-                            boundary_node.replace((boundary_key, v.load(Acquire, guard)));
+                            boundary_node.replace((copy_key(k), v.load(Acquire, guard)));
                         }
                         Ordering::Greater => {
                             debug_assert!(!is_full);
@@ -797,7 +794,7 @@ where
                                 undefined();
                             };
                             high_key_leaf_node.children.insert_unchecked_snapshot(
-                                k,
+                                &*copy_key(k),
                                 &AtomicRaw::new(v.load(Acquire, guard)),
                                 i - boundary - 1,
                                 0,

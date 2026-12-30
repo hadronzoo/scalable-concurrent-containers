@@ -4,6 +4,7 @@ mod internal_node;
 mod leaf;
 mod leaf_node;
 mod node;
+mod slot;
 
 use std::fmt;
 use std::future::Future;
@@ -768,10 +769,9 @@ where
     ///
     /// # Note
     ///
-    /// The returned reference may point to an old snapshot of the value if the leaf containing the
-    /// entry has recently been split. This means that the effects of interior mutability, e.g.,
-    /// `Mutex<T>` or `UnsafeCell<T>`, may not be observable later. Use [`TreeIndex::read_async`] or
-    /// [`TreeIndex::read_sync`] if the value needs to be updated through interior mutability.
+    /// The value is never relocated, therefore the effects of interior mutability, e.g., `Mutex<T>`,
+    /// are always observable. The key is cloned when the leaf containing the entry is split unless it
+    /// is a recognized immutable type defined in [`std`].
     ///
     /// # Examples
     ///
@@ -804,11 +804,9 @@ where
     ///
     /// # Note
     ///
-    /// The reference passed to the closure may point to an old snapshot of the value if the leaf
-    /// containing the entry has recently been split. This means that the effects of interior
-    /// mutability, e.g., `Mutex<T>` or `UnsafeCell<T>`, may not be observable later. Use
-    /// [`TreeIndex::read_async`] or [`TreeIndex::read_sync`] if the value needs to be updated
-    /// through interior mutability.
+    /// The value is never relocated, therefore the effects of interior mutability, e.g., `Mutex<T>`,
+    /// are always observable. The key is cloned when the leaf containing the entry is split unless it
+    /// is a recognized immutable type defined in [`std`].
     ///
     /// # Examples
     ///
@@ -843,10 +841,9 @@ where
     ///
     /// # Note
     ///
-    /// The returned reference may point to an old snapshot of the value if the leaf containing the
-    /// entry has recently been split. This means that the effects of interior mutability, e.g.,
-    /// `Mutex<T>` or `UnsafeCell<T>`, may not be observable later. Use [`TreeIndex::read_async`] or
-    /// [`TreeIndex::read_sync`] if the value needs to be updated through interior mutability.
+    /// The value is never relocated, therefore the effects of interior mutability, e.g., `Mutex<T>`,
+    /// are always observable. The key is cloned when the leaf containing the entry is split unless it
+    /// is a recognized immutable type defined in [`std`].
     ///
     /// # Examples
     ///
@@ -1342,7 +1339,7 @@ impl<'t, K, V> Iter<'t, K, V> {
     /// ```
     #[inline]
     #[must_use]
-    pub const fn get(&self) -> Option<(&'t K, &'t V)> {
+    pub fn get(&self) -> Option<(&'t K, &'t V)> {
         if let Some(iter) = self.forward.as_ref() {
             iter.get()
         } else {
@@ -1375,7 +1372,7 @@ impl<'t, K, V> Iter<'t, K, V> {
     /// ```
     #[inline]
     #[must_use]
-    pub const fn get_back(&self) -> Option<(&'t K, &'t V)> {
+    pub fn get_back(&self) -> Option<(&'t K, &'t V)> {
         if let Some(rev_iter) = self.backward.as_ref() {
             rev_iter.get()
         } else {
@@ -1413,7 +1410,7 @@ impl<'t, K, V> Iter<'t, K, V> {
     /// assert!(!iter.flip());
     /// ```
     #[inline]
-    pub const fn flip(&mut self) -> bool {
+    pub fn flip(&mut self) -> bool {
         if self.backward.is_none() && self.get().is_some() {
             if let Some(forward) = self.forward.take() {
                 self.backward = Some(forward.rev());
