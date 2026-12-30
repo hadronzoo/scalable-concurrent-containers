@@ -611,10 +611,10 @@ where
                 // `k` may be cloned, `v` is moved; those new leaves do not own `v` until unfrozen.
                 if i < boundary {
                     let low_key_leaf = low_key_leaf.get_or_insert_with(Self::new_frozen_leaf);
-                    boundary_pos = low_key_leaf.insert_unchecked_snapshot(&*copy_key(k), v, i, 0);
+                    boundary_pos = low_key_leaf.insert_unchecked_snapshot(&copy_key(k), v, i, 0);
                 } else {
                     let high_key_leaf = high_key_leaf.get_or_insert_with(Self::new_frozen_leaf);
-                    high_key_leaf.insert_unchecked_snapshot(&*copy_key(k), v, i - boundary, 0);
+                    high_key_leaf.insert_unchecked_snapshot(&copy_key(k), v, i - boundary, 0);
                 }
             },
         ) {

@@ -661,7 +661,7 @@ where
                                 undefined();
                             };
                             low_key_internal_node.children.insert_unchecked_snapshot(
-                                &*copy_key(k),
+                                &copy_key(k),
                                 &AtomicRaw::new(v.load(Acquire, guard)),
                                 i,
                                 0,
@@ -680,7 +680,7 @@ where
                                 undefined();
                             };
                             high_key_internal_node.children.insert_unchecked_snapshot(
-                                &*copy_key(k),
+                                &copy_key(k),
                                 &AtomicRaw::new(v.load(Acquire, guard)),
                                 i - boundary - 1,
                                 0,
@@ -776,7 +776,7 @@ where
                                 undefined();
                             };
                             low_key_leaf_node.children.insert_unchecked_snapshot(
-                                &*copy_key(k),
+                                &copy_key(k),
                                 &AtomicRaw::new(v.load(Acquire, guard)),
                                 i,
                                 0,
@@ -794,7 +794,7 @@ where
                                 undefined();
                             };
                             high_key_leaf_node.children.insert_unchecked_snapshot(
-                                &*copy_key(k),
+                                &copy_key(k),
                                 &AtomicRaw::new(v.load(Acquire, guard)),
                                 i - boundary - 1,
                                 0,

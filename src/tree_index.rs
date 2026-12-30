@@ -769,9 +769,9 @@ where
     ///
     /// # Note
     ///
-    /// The value is never relocated, therefore the effects of interior mutability, e.g., `Mutex<T>`,
-    /// are always observable. The key is cloned when the leaf containing the entry is split unless it
-    /// is a recognized immutable type defined in [`std`].
+    /// The effects of interior mutability on the value, e.g., `Mutex<T>`, are observable until the
+    /// entry is removed. This does not apply to the key: it is cloned when the leaf containing the
+    /// entry is split unless it is a recognized immutable type defined in [`std`].
     ///
     /// # Examples
     ///
@@ -804,9 +804,9 @@ where
     ///
     /// # Note
     ///
-    /// The value is never relocated, therefore the effects of interior mutability, e.g., `Mutex<T>`,
-    /// are always observable. The key is cloned when the leaf containing the entry is split unless it
-    /// is a recognized immutable type defined in [`std`].
+    /// The effects of interior mutability on the value, e.g., `Mutex<T>`, are observable until the
+    /// entry is removed. This does not apply to the key: it is cloned when the leaf containing the
+    /// entry is split unless it is a recognized immutable type defined in [`std`].
     ///
     /// # Examples
     ///
@@ -841,9 +841,9 @@ where
     ///
     /// # Note
     ///
-    /// The value is never relocated, therefore the effects of interior mutability, e.g., `Mutex<T>`,
-    /// are always observable. The key is cloned when the leaf containing the entry is split unless it
-    /// is a recognized immutable type defined in [`std`].
+    /// The effects of interior mutability on the value, e.g., `Mutex<T>`, are observable until the
+    /// entry is removed. This does not apply to the key: it is cloned when the leaf containing the
+    /// entry is split unless it is a recognized immutable type defined in [`std`].
     ///
     /// # Examples
     ///
